@@ -1,0 +1,9 @@
+{
+  "name": "afrishine-hub-testnet",
+  "private": true,
+  "version": "1.0.0",
+  "engines": { "node": "26.x" },
+  "dependencies": {
+    "@stellar/stellar-sdk": "12.3.0"
+  }
+}
