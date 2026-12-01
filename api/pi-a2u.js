@@ -50,6 +50,12 @@ async function piPost(path, body) {
   return { ok: r.ok, status: r.status, data: d };
 }
 
+async function piGet(path) {
+  const r = await fetch(PI + path, { headers: auth() });
+  let d = null; try { d = await r.json(); } catch (e) { d = null; }
+  return { ok: r.ok, status: r.status, data: d };
+}
+
 // the money step: sign and submit the Pi blockchain transaction from the app wallet
 async function submitToChain(payment) {
   const S = sdk(), m = mode();
@@ -92,12 +98,23 @@ async function pay(admin, b) {
   let payment = null;
   if (!identifier) {
     const c = await piPost('/payments', { payment: { amount, memo, metadata: { kind: 'a2u-test', by: 'afrishine-admin' }, uid: piUid } });
+    let made = c;
     if (!c.ok || !c.data || !c.data.identifier) {
       const why = clean((c.data && (c.data.error_message || c.data.message || c.data.error)) || ('Pi answered ' + c.status), 160);
-      await fb.setDoc('piA2U/' + docId, { status: 'failed', error: why, updatedAt: new Date() });
-      throw Fail('Pi refused to create the payment: ' + why);
+      // Pi allows ONE unfinished payment per member. If an old one is stuck, pick it up and finish it instead of failing.
+      let stuck = null;
+      if (/ongoing payment/i.test(why)) {
+        const inc = await piGet('/payments/incomplete_server_payments');
+        const list = (inc.data && inc.data.incomplete_server_payments) || [];
+        stuck = list.find((p) => p && p.user_uid === piUid) || null;
+      }
+      if (!stuck) {
+        await fb.setDoc('piA2U/' + docId, { status: 'failed', error: why, updatedAt: new Date() });
+        throw Fail('Pi refused to create the payment: ' + why);
+      }
+      made = { ok: true, data: stuck };
     }
-    payment = c.data; identifier = payment.identifier;
+    payment = made.data; identifier = payment.identifier;
     await fb.setDoc('piA2U/' + docId, { status: 'created', paymentId: identifier, updatedAt: new Date() });   // saved BEFORE any money moves
   } else {
     const g = await fetch(PI + '/payments/' + encodeURIComponent(identifier), { headers: auth() });
@@ -113,6 +130,13 @@ async function pay(admin, b) {
       if (e && e.user) throw e;
       const extra = e && e.response && e.response.data && e.response.data.extras && e.response.data.extras.result_codes ? JSON.stringify(e.response.data.extras.result_codes) : '';
       console.error('a2u chain error:', e && e.message, extra);
+      if (/op_no_destination|no_destination/i.test(extra + ' ' + (e && e.message))) {
+        // the member's wallet does not exist on this network yet: close the Pi payment so it does not block them, and say why
+        await piPost('/payments/' + encodeURIComponent(identifier) + '/cancel', {});
+        const msg = 'This member wallet does not exist on the ' + mode() + ' network yet (paymentNoDestination). Ask them to open their Pi Wallet in test mode and set it up, then press Pay again.';
+        await fb.setDoc('piA2U/' + docId, { status: 'failed', paymentId: '', error: msg, updatedAt: new Date() });
+        throw Fail(msg, 409);
+      }
       await fb.setDoc('piA2U/' + docId, { status: 'created', error: clean((e && e.message) + ' ' + extra, 200), updatedAt: new Date() });
       throw Fail('The blockchain step failed: ' + clean((e && e.message) + ' ' + extra, 160) + ' (press Pay again to resume it).', 502);
     }
