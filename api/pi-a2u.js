@@ -102,15 +102,31 @@ async function pay(admin, b) {
     if (!c.ok || !c.data || !c.data.identifier) {
       const why = clean((c.data && (c.data.error_message || c.data.message || c.data.error)) || ('Pi answered ' + c.status), 160);
       // Pi allows ONE unfinished payment per member. If an old one is stuck, pick it up and finish it instead of failing.
-      let stuck = null;
+      let stuck = null, seen = -1, lookup = '';
       if (/ongoing payment/i.test(why)) {
         const inc = await piGet('/payments/incomplete_server_payments');
         const list = (inc.data && inc.data.incomplete_server_payments) || [];
+        seen = list.length; lookup = inc.ok ? '' : ' lookup HTTP ' + inc.status;
         stuck = list.find((p) => p && p.user_uid === piUid) || null;
+        console.error('a2u stuck lookup:', seen, lookup, JSON.stringify(list.map((p) => ({ u: p.user_uid, id: p.identifier }))).slice(0, 400));
+        // an unfinished payment of ANOTHER member can block new ones too: finish it if money already moved, otherwise cancel it, then try again once
+        if (!stuck && list.length) {
+          for (const p of list) {
+            try {
+              const stt = p.status || {}, tx0 = p.transaction && p.transaction.txid;
+              if (stt.developer_completed || stt.cancelled || stt.user_cancelled) continue;
+              if (tx0) await piPost('/payments/' + encodeURIComponent(p.identifier) + '/complete', { txid: tx0 });
+              else await piPost('/payments/' + encodeURIComponent(p.identifier) + '/cancel', {});
+            } catch (e) { /* keep going */ }
+          }
+          const again = await piPost('/payments', { payment: { amount, memo, metadata: { kind: 'a2u-test', by: 'afrishine-admin' }, uid: piUid } });
+          if (again.ok && again.data && again.data.identifier) stuck = again.data;
+        }
       }
       if (!stuck) {
-        await fb.setDoc('piA2U/' + docId, { status: 'failed', error: why, updatedAt: new Date() });
-        throw Fail('Pi refused to create the payment: ' + why);
+        const more = seen >= 0 ? ' [v2: Pi lists ' + seen + ' unfinished server payment(s), none for this member.' + lookup + ']' : '';
+        await fb.setDoc('piA2U/' + docId, { status: 'failed', error: why + more, updatedAt: new Date() });
+        throw Fail('Pi refused to create the payment: ' + why + more);
       }
       made = { ok: true, data: stuck };
     }
@@ -123,7 +139,7 @@ async function pay(admin, b) {
   }
   const st = payment.status || {};
   let txid = (payment.transaction && payment.transaction.txid) || rec.txid || '';
-  if (st.cancelled || st.user_cancelled) { await fb.setDoc('piA2U/' + docId, { status: 'failed', error: 'cancelled', updatedAt: new Date() }); throw Fail('This payment was cancelled by Pi.'); }
+  if (st.cancelled || st.user_cancelled) { await fb.setDoc('piA2U/' + docId, { status: 'failed', paymentId: '', error: 'cancelled - press Pay again', updatedAt: new Date() }); throw Fail('The earlier unfinished payment was closed. Press Pay again to start a fresh one.', 409); }
   if (!txid) {
     try { txid = await submitToChain(payment); }
     catch (e) {
