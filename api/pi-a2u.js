@@ -102,18 +102,15 @@ async function pay(admin, b) {
     if (!c.ok || !c.data || !c.data.identifier) {
       const why = clean((c.data && (c.data.error_message || c.data.message || c.data.error)) || ('Pi answered ' + c.status), 160);
       // Pi allows ONE unfinished payment per member. If an old one is stuck, pick it up and finish it instead of failing.
-      let stuck = null, seen = -1, lookup = '';
+      let stuck = null;
       if (/ongoing payment/i.test(why)) {
         const inc = await piGet('/payments/incomplete_server_payments');
         const list = (inc.data && inc.data.incomplete_server_payments) || [];
-        seen = list.length; lookup = inc.ok ? '' : ' lookup HTTP ' + inc.status;
         stuck = list.find((p) => p && p.user_uid === piUid) || null;
-        console.error('a2u stuck lookup:', seen, lookup, JSON.stringify(list.map((p) => ({ u: p.user_uid, id: p.identifier }))).slice(0, 400));
       }
       if (!stuck) {
-        const more = seen >= 0 ? ' [v2: Pi lists ' + seen + ' unfinished server payment(s), none for this member.' + lookup + ']' : '';
-        await fb.setDoc('piA2U/' + docId, { status: 'failed', error: why + more, updatedAt: new Date() });
-        throw Fail('Pi refused to create the payment: ' + why + more);
+        await fb.setDoc('piA2U/' + docId, { status: 'failed', error: why, updatedAt: new Date() });
+        throw Fail('Pi refused to create the payment: ' + why);
       }
       made = { ok: true, data: stuck };
     }
